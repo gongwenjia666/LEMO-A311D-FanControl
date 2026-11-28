@@ -100,6 +100,7 @@ public class FanCtlActivity extends Activity {
     private int manPct = 50;
     private int focusedRow = ROW_NONE;
     private String curMode = "a";
+    private String beatText = "";
 
     private final Runnable saveRun = new Runnable() {
         @Override
@@ -423,6 +424,26 @@ public class FanCtlActivity extends Activity {
         }).start();
     }
 
+    /** 按当前设置和温度算"本该是多少转速"，跟脚本用同一套整数算法，便于对照 */
+    private int expectedPct(int t) {
+        int s0 = cfgS;
+        int md = Math.max(cfgM, s0 + 1);
+        int h = Math.max(cfgH, md + 1);
+        int ps = Math.min(Math.max(cfgPS, 0), 100);
+        int pm = Math.min(Math.max(cfgPM, ps + 1), 100);
+        int ph = Math.min(Math.max(cfgPH, pm + 1), 100);
+        if (t >= h) {
+            return ph;
+        }
+        if (t >= md) {
+            return pm + (ph - pm) * (t - md) / (h - md);
+        }
+        if (t >= s0) {
+            return ps + (pm - ps) * (t - s0) / (md - s0);
+        }
+        return 0;
+    }
+
     /** 0=没装脚本，1=装的是 v4，2=装的是旧版 */
     private int scriptState(String[] parts) {
         String x = parts.length > 4 ? parts[4].trim() : "NONE";
@@ -576,11 +597,14 @@ public class FanCtlActivity extends Activity {
                 diag.setText("脚本：未安装开机自启");
             } else if (!"0".equals(scriptX)) {
                 String beatTxt = parts.length > 3 ? parts[3].trim() : "";
-                diag.setText(beatTxt.isEmpty() ? "脚本：v4 · 未运行" : "脚本：v4 · 运行中（" + beatTxt + "）");
+                diag.setText(beatTxt.isEmpty()
+                        ? "脚本：v4 · 未运行"
+                        : "脚本读数：" + beatTxt.replace(' ', '℃ ') + "%");
             } else {
                 diag.setText("脚本：旧版（等待升级）");
             }
             String beat = parts.length > 3 ? parts[3].trim() : "";
+            beatText = beat;
             if ("a".equals(curMode) && beat.isEmpty()) {
                 // 自动模式下没有心跳，说明温控循环没在跑（旧循环被杀掉后 su 会话结束时也会这样）
                 if (scriptState(parts) == 1) {
@@ -593,7 +617,9 @@ public class FanCtlActivity extends Activity {
                     needInstallHint();
                 }
             }
-            status.setText("温度 " + temp + "℃    风量约 " + pct + "%");
+            int want = expectedPct(temp);
+            status.setText("温度 " + temp + "℃    实际 " + pct + "%    期望 " + want + "%");
+            status.setTextColor(Math.abs(want - pct) > 2 ? Color.rgb(255, 140, 120) : Color.rgb(80, 220, 120));
             sub.setText(modeText());
         } catch (Exception e) {
             status.setText("暂时读不到状态");
