@@ -36,10 +36,8 @@ public class FanCtlActivity extends Activity {
 
     /** 手动模式标记文件：存在时后台脚本暂停温控 */
     private static final String P_MAN = "/data/local/fan_manual";
-    /** 配置：一行 "S M H PS PM PH"（温度阈值 + 对应转速百分比，后三项缺省为 20 60 100） */
+    /** 阈值配置文件，内容为一行 "S M H" */
     private static final String P_CFG = "/data/local/fan_cfg";
-    /** 后台脚本心跳：每轮写 "温度 风量"，用来判断脚本是否在跑 */
-    private static final String P_STATE = "/data/local/fan_state";
     /** 后台脚本日志 */
     private static final String P_LOG = "/data/local/fan.log";
     /** 开机脚本落地目录 */
@@ -60,11 +58,6 @@ public class FanCtlActivity extends Activity {
     private static final int ROW_START = 2;
     private static final int ROW_FULL = 3;
     private static final int ROW_MID = 4;
-    private static final int ROW_PS = 5;
-    private static final int ROW_PM = 6;
-    private static final int ROW_PH = 7;
-    /** 转速百分比调整步长 */
-    private static final int PCT_STEP = 5;
 
     private static final int FOCUS_BG = Color.rgb(47, 111, 181);
     /** 按钮常态底色：深板岩灰，白字可读 */
@@ -76,17 +69,11 @@ public class FanCtlActivity extends Activity {
     private SharedPreferences prefs;
     private TextView status;
     private TextView sub;
-    private TextView diag;
     private TextView tip;
-    /** 按行 id 索引的数值控件（ROW_START..ROW_PH） */
-    private final TextView[] valueViews = new TextView[ROW_PH + 1];
-    /** 按行 id 索引的格子常态底色，编辑态要还原用 */
-    private final int[] cellBg = new int[ROW_PH + 1];
-    /** 是否处于"左右键调数值"的编辑态 */
-    private boolean editing = false;
-    private long lastRestartAt = 0L;
-    private View editView = null;
-    private int cellBgCurrent = Color.TRANSPARENT;
+    private TextView manLbl;
+    private TextView startLbl;
+    private TextView midLbl;
+    private TextView fullLbl;
 
     private boolean running = false;
     private boolean rebootArmed = false;
@@ -94,12 +81,8 @@ public class FanCtlActivity extends Activity {
     private int cfgS = 30;   // 默认起步 30℃
     private int cfgM = 45;   // 默认中速 45℃
     private int cfgH = 60;   // 默认全速 60℃
-    private int cfgPS = 20;  // 起步温度处的转速 %
-    private int cfgPM = 60;  // 中速温度处的转速 %
-    private int cfgPH = 100; // 全速温度处的转速 %
     private int manPct = 50;
     private int focusedRow = ROW_NONE;
-    private String curMode = "a";
 
     private final Runnable saveRun = new Runnable() {
         @Override
@@ -219,8 +202,6 @@ public class FanCtlActivity extends Activity {
     }
 
     private void saveCfg() {
-        // 温度阈值必须严格递增，且留出 1℃ 间隔
-        cfgS = clamp(cfgS, 0, 55);
         if (cfgM < cfgS + ROW_FULL) {
             cfgM = cfgS + ROW_FULL;
         }
@@ -233,32 +214,15 @@ public class FanCtlActivity extends Activity {
         if (cfgH > 85) {
             cfgH = 85;
         }
-        // 转速百分比同样要递增：0 ≤ 起步 < 中速 < 全速 ≤ 100
-        cfgPS = clamp(cfgPS, 0, 90);
-        if (cfgPM < cfgPS + PCT_STEP) {
-            cfgPM = cfgPS + PCT_STEP;
-        }
-        if (cfgPM > 95) {
-            cfgPM = 95;
-        }
-        if (cfgPH < cfgPM + PCT_STEP) {
-            cfgPH = cfgPM + PCT_STEP;
-        }
-        cfgPH = clamp(cfgPH, 0, 100);
-
         final int fs = cfgS;
         final int fm = cfgM;
         final int fh = cfgH;
-        final int ps = cfgPS;
-        final int pm = cfgPM;
-        final int ph = cfgPH;
-        prefs.edit().putInt("cfgS", fs).putInt("cfgM", fm).putInt("cfgH", fh)
-                .putInt("cfgPS", ps).putInt("cfgPM", pm).putInt("cfgPH", ph).commit();
-        tip.setText("已保存：" + fs + "℃→" + ps + "% / " + fm + "℃→" + pm + "% / " + fh + "℃→" + ph + "%，5秒内生效");
+        prefs.edit().putInt("cfgS", fs).putInt("cfgM", fm).putInt("cfgH", fh).commit();
+        tip.setText("已保存：" + fs + "°C 慢转 / " + fm + "°C 中速 / " + fh + "°C 全速，5秒内生效");
         new Thread(new Runnable() {
             @Override
             public void run() {
-                sh("echo '" + fs + " " + fm + " " + fh + " " + ps + " " + pm + " " + ph + "' > " + P_CFG);
+                sh("echo '" + fs + " " + fm + " " + fh + "' > " + P_CFG);
                 refresh();
             }
         }).start();
@@ -268,64 +232,46 @@ public class FanCtlActivity extends Activity {
     private String[] fanScript() {
         return new String[]{
                 "#!/system/bin/sh",
-                "# fanctl-script-v4",   // 版本标记：App 启动时据此判断盒子上的脚本是否过期
                 "mount -t debugfs none /sys/kernel/debug 2>/dev/null",
                 "G=" + P_PADDR,
-                "echo \"ff6346c0 0x11111111\" > $G 2>/dev/null",
-                "echo \"ff6346c4 0x22102101\" > $G 2>/dev/null",
-                "echo \"ff6346c8 0x0\" > $G 2>/dev/null",
-                "echo \"ff6346cc 0x111111\" > $G 2>/dev/null",
-                "echo \"ff6346d0 0x11111112\" > $G 2>/dev/null",
-                "echo \"ff6346d4 0x1\" > $G 2>/dev/null",
-                "echo \"ff6346d8 0x11111111\" > $G 2>/dev/null",
-                "echo \"ff6346dc 0x33111111\" > $G 2>/dev/null",
-                "echo \"ff6346e0 0x0\" > $G 2>/dev/null",
-                "echo \"ff6346e4 0x0\" > $G 2>/dev/null",
-                "echo \"ff6346e8 0x0\" > $G 2>/dev/null",
-                "echo \"ff6346ec 0x335111\" > $G 2>/dev/null",
-                "echo \"ff6346f0 0x0\" > $G 2>/dev/null",
-                "echo \"ff6346f4 0x11030001\" > $G 2>/dev/null",
-                "echo \"ff6346f8 0x222301\" > $G 2>/dev/null",
-                "echo \"ff6346fc 0x0\" > $G 2>/dev/null",
+                "echo \"ff6346c0 0x11111111\" > $G",
+                "echo \"ff6346c4 0x22102101\" > $G",
+                "echo \"ff6346c8 0x0\" > $G",
+                "echo \"ff6346cc 0x111111\" > $G",
+                "echo \"ff6346d0 0x11111112\" > $G",
+                "echo \"ff6346d4 0x1\" > $G",
+                "echo \"ff6346d8 0x11111111\" > $G",
+                "echo \"ff6346dc 0x33111111\" > $G",
+                "echo \"ff6346e0 0x0\" > $G",
+                "echo \"ff6346e4 0x0\" > $G",
+                "echo \"ff6346e8 0x0\" > $G",
+                "echo \"ff6346ec 0x335111\" > $G",
+                "echo \"ff6346f0 0x0\" > $G",
+                "echo \"ff6346f4 0x11030001\" > $G",
+                "echo \"ff6346f8 0x222301\" > $G",
+                "echo \"ff6346fc 0x0\" > $G",
                 "C=" + P_PWM,
                 "[ -d $C/pwm1 ] || echo 1 > $C/export",
-                "PW=$C/pwm1",
-                "echo " + PWM_PERIOD + " > $PW/period",
-                "echo " + PWM_PERIOD + " > $PW/duty_cycle",
-                "echo 1 > $PW/enable",
-                "CFG=" + P_CFG,
-                "MAN=" + P_MAN,
-                "ST=" + P_STATE,
-                // 一次完整计算：读配置 -> 按温度求风量 -> 写占空比 -> 写心跳
-                "calc() {",
-                "  S=30; Md=45; H=60; PS=20; PM=60; PH=100",
-                "  [ -f $CFG ] && read S Md H PS PM PH < $CFG",
-                "  [ -z $H ] && H=60",
-                "  [ -z $PS ] && PS=20",
-                "  [ -z $PM ] && PM=60",
-                "  [ -z $PH ] && PH=100",
-                "  [ $Md -le $S ] && Md=$((S+1))",
-                "  [ $H -le $Md ] && H=$((Md+1))",
-                "  [ $PS -lt 0 ] && PS=0",
-                "  [ $PM -le $PS ] && PM=$((PS+1))",
-                "  [ $PH -le $PM ] && PH=$((PM+1))",
-                "  [ $PH -gt 100 ] && PH=100",
-                "  T=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)",
-                "  T=$((T/1000))",
-                "  P=0",
-                "  if [ $T -ge $H ]; then P=$PH",
-                "  elif [ $T -ge $Md ]; then P=$((PM + (PH-PM)*(T-Md)/(H-Md)))",
-                "  elif [ $T -ge $S ]; then P=$((PS + (PM-PS)*(T-S)/(Md-S)))",
-                "  fi",
-                "  echo $(((100-P)*" + PWM_PERIOD + "/100)) > $PW/duty_cycle",
-                "  echo \"$T $P\" > $ST",
-                "}",
-                "calc",   // 先把转速调到当前温度对应值，再开循环
+                "P=$C/pwm1",
+                "echo " + PWM_PERIOD + " > $P/period",
+                "echo 20000 > $P/duty_cycle",
+                "echo 1 > $P/enable",
                 "(",
                 "while :; do",
-                "  if [ -f $MAN ]; then echo \"m\" > $ST; sleep 5; continue; fi",
-                "  calc",
-                "  sleep 5",
+                "Mn=" + P_MAN,
+                "[ -f $Mn ] && sleep 5 && continue",
+                "CF=" + P_CFG,
+                "S=30; Md=45; H=60",   // 与 App 默认值保持一致，避免界面显示与实际控制不符
+                "[ -f $CF ] && read S Md H < $CF",
+                "[ -z $H ] && H=60",
+                "T=$(cat /sys/class/thermal/thermal_zone0/temp)",
+                "T=$((T/1000))",
+                "D=" + PWM_PERIOD,
+                "[ $T -ge $S ] && D=20000",
+                "[ $T -ge $Md ] && D=12000",
+                "[ $T -ge $H ] && D=0",
+                "echo $D > $P/duty_cycle",
+                "sleep 5",
                 "done",
                 ") &",
                 "echo \"$(date) 90fan ok\" >> " + P_LOG
@@ -382,96 +328,6 @@ public class FanCtlActivity extends Activity {
         }).start();
     }
 
-    /**
-     * 检查盒子上的 90fan 脚本是否过期（老脚本只认三项配置，跑的还是 50/70/100 的老分档）。
-     * 已安装但过期 -> 自动重写并热重启，不必让用户再点「安装开机自启」。
-     */
-    private void upgradeScriptIfStale() {
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                final String chk = sh("[ -f " + P_SCRIPT + " ] && grep -c 'fanctl-script-v4' " + P_SCRIPT
-                        + " || echo NONE").trim();
-                if ("NONE".equals(chk)) {
-                    handler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            needInstallHint();
-                        }
-                    });
-                    return;
-                }
-                if (!"0".equals(chk)) {
-                    return;   // 已是最新
-                }
-                final boolean installed = doInstall();
-                final boolean running = installed && restartScript();
-                handler.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (running) {
-                            tip.setText("温控脚本已升级到 v4，曲线生效");
-                        } else if (installed) {
-                            tip.setText("脚本已写入，但循环没起来：点「重启盒子」即可");
-                        } else {
-                            tip.setText("脚本升级失败：请允许 root 后点「安装开机自启」");
-                        }
-                    }
-                });
-                refresh();
-            }
-        }).start();
-    }
-
-    /** 0=没装脚本，1=装的是 v4，2=装的是旧版 */
-    private int scriptState(String[] parts) {
-        String x = parts.length > 4 ? parts[4].trim() : "NONE";
-        if ("NONE".equals(x)) {
-            return 0;
-        }
-        return "0".equals(x) ? 2 : 1;
-    }
-
-    /** 没装脚本时给出明确指引，不要空喊"正在拉起" */
-    private void needInstallHint() {
-        tip.setText("还没装开机自启脚本：点「安装开机自启」→「重启盒子」");
-    }
-
-    /** 自动模式下心跳断了：限流 60 秒拉一次，避免反复重启打架 */
-    private void watchdogRestart() {
-        long now = System.currentTimeMillis();
-        if (now - lastRestartAt < 60000L) {
-            return;
-        }
-        lastRestartAt = now;
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                final boolean ok = restartScript();
-                handler.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        tip.setText(ok ? "温控脚本已拉起，曲线生效" : "自动拉起失败，请点「重启盒子」");
-                    }
-                });
-            }
-        }).start();
-    }
-
-    /** 干掉旧的温控循环，用新脚本起一个新循环，并用心跳文件确认真的跑起来了 */
-    private boolean restartScript() {
-        String out = sh("pkill -f 'init\\.d/[9]0fan' 2>/dev/null;"
-                + "for p in $(ps -A 2>/dev/null | grep [9]0fan | grep -v grep | awk '{print $2}'); do kill -9 $p 2>/dev/null; done;"
-                + "rm -f " + P_STATE + ";"
-                + "sleep 1;"
-                + "setsid sh " + P_SCRIPT + " >/dev/null 2>&1 &"
-                + "sleep 4;"
-                + "[ -s " + P_STATE + " ] || nohup sh " + P_SCRIPT + " >/dev/null 2>&1 &"
-                + "sleep 3;"
-                + "cat " + P_STATE + " 2>/dev/null");
-        return out != null && out.trim().length() > 0 && !out.startsWith("ERROR");
-    }
-
     private void rebootBox() {
         new Thread(new Runnable() {
             @Override
@@ -484,31 +340,10 @@ public class FanCtlActivity extends Activity {
     // ------------------------------------------------------------------ 状态
 
     private void updLbls() {
-        setVal(ROW_MAN, manPct + "%");
-        setVal(ROW_START, cfgS + "℃");
-        setVal(ROW_PS, cfgPS + "%");
-        setVal(ROW_MID, cfgM + "℃");
-        setVal(ROW_PM, cfgPM + "%");
-        setVal(ROW_FULL, cfgH + "℃");
-        setVal(ROW_PH, cfgPH + "%");
-    }
-
-    private void setVal(int row, String text) {
-        TextView tv = valueViews[row];
-        if (tv != null) {
-            tv.setText(text);
-        }
-    }
-
-    /** 左侧模式说明：自动模式一行一节，温度与转速之间用横杠，档位之间用箭头 */
-    private String modeText() {
-        if ("s".equals(curMode)) {
-            return "模式：手动\n风量\u3000" + manPct + "%";
-        }
-        return "模式：自动\n"
-                + "低温\u3000" + cfgS + "℃ - " + cfgPS + "%\n"
-                + "中温\u3000" + cfgM + "℃ - " + cfgPM + "%\n"
-                + "高温\u3000" + cfgH + "℃ - " + cfgPH + "%";
+        manLbl.setText("手动风量\u3000" + manPct + "%\u3000（0=停 100=全速）");
+        startLbl.setText("起步温度\u3000" + cfgS + "°C\u3000（低于→不转）");
+        midLbl.setText("中速温度\u3000" + cfgM + "°C\u3000（高于→中速）");
+        fullLbl.setText("全速温度\u3000" + cfgH + "°C\u3000（高于→全速）");
     }
 
     private void loadCfg() {
@@ -517,17 +352,11 @@ public class FanCtlActivity extends Activity {
             public void run() {
                 try {
                     String[] parts = sh("cat " + P_CFG + " 2>/dev/null").trim().split("\\s+");
-                    cfgS = clamp(Integer.parseInt(parts[0]), 0, 55);
+                    cfgS = clamp(Integer.parseInt(parts[0]), 30, 55);
                     cfgM = clamp(Integer.parseInt(parts[1]), cfgS + ROW_FULL, 70);
                     cfgH = parts.length > 2
                             ? clamp(Integer.parseInt(parts[2]), cfgM + ROW_FULL, 85)
                             : clamp(((cfgM + cfgH) / 2) + ROW_FULL, cfgM + ROW_FULL, 85);
-                    // 老版本配置文件只有 "S M H" 三项，缺省按 20/60/100
-                    cfgPS = parts.length > 3 ? clamp(Integer.parseInt(parts[3]), 0, 90) : 20;
-                    cfgPM = parts.length > 4 ? clamp(Integer.parseInt(parts[4]), cfgPS + PCT_STEP, 95) : 60;
-                    cfgPH = parts.length > 5 ? clamp(Integer.parseInt(parts[5]), cfgPM + PCT_STEP, 100) : 100;
-                    prefs.edit().putInt("cfgS", cfgS).putInt("cfgM", cfgM).putInt("cfgH", cfgH)
-                            .putInt("cfgPS", cfgPS).putInt("cfgPM", cfgPM).putInt("cfgPH", cfgPH).apply();
                 } catch (Exception ignored) {
                 }
                 handler.post(new Runnable() {
@@ -547,10 +376,7 @@ public class FanCtlActivity extends Activity {
                 final String out = sh("T=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null);"
                         + "D=$(cat " + P_PWM + "/pwm1/duty_cycle 2>/dev/null);"
                         + "if [ -f " + P_MAN + " ]; then M=s; else M=a; fi;"
-                        + "V=$(cat " + P_STATE + " 2>/dev/null);"
-                        + "X=$(if [ ! -f " + P_SCRIPT + " ]; then echo NONE; else grep -c 'fanctl-script-v4' "
-                        + P_SCRIPT + " 2>/dev/null; fi);"
-                        + "echo \"$T|$D|$M|$V|$X\"");
+                        + "echo \"$T|$D|$M\"");
                 handler.post(new Runnable() {
                     @Override
                     public void run() {
@@ -570,31 +396,11 @@ public class FanCtlActivity extends Activity {
             if (duty < PWM_PERIOD) {
                 pct = Math.max(0, Math.min(100, (PWM_PERIOD - duty) / 400));
             }
-            curMode = parts[2].trim();
-            String scriptX = parts.length > 4 ? parts[4].trim() : "NONE";
-            if ("NONE".equals(scriptX)) {
-                diag.setText("脚本：未安装开机自启");
-            } else if (!"0".equals(scriptX)) {
-                String beatTxt = parts.length > 3 ? parts[3].trim() : "";
-                diag.setText(beatTxt.isEmpty() ? "脚本：v4 · 未运行" : "脚本：v4 · 运行中（" + beatTxt + "）");
-            } else {
-                diag.setText("脚本：旧版（等待升级）");
-            }
-            String beat = parts.length > 3 ? parts[3].trim() : "";
-            if ("a".equals(curMode) && beat.isEmpty()) {
-                // 自动模式下没有心跳，说明温控循环没在跑（旧循环被杀掉后 su 会话结束时也会这样）
-                if (scriptState(parts) == 1) {
-                    tip.setText("温控脚本未运行，正在自动拉起…");
-                    watchdogRestart();
-                } else if (scriptState(parts) == 2) {
-                    tip.setText("开机自启脚本还是旧版，正在升级…");
-                    upgradeScriptIfStale();
-                } else {
-                    needInstallHint();
-                }
-            }
-            status.setText("温度 " + temp + "℃    风量约 " + pct + "%");
-            sub.setText(modeText());
+            String mode = "s".equals(parts[2])
+                    ? "手动（" + manPct + "%）"
+                    : "自动（" + cfgS + "°C起转慢速 / " + cfgM + "°C中速 / " + cfgH + "°C全速）";
+            status.setText("温度 " + temp + "°C    风量约 " + pct + "%");
+            sub.setText("模式：" + mode);
         } catch (Exception e) {
             status.setText("暂时读不到状态");
             sub.setText(raw.length() == 0 ? "（无输出，请确认 root 授权已允许）" : raw);
@@ -699,97 +505,6 @@ public class FanCtlActivity extends Activity {
         return ll;
     }
 
-    /**
-     * 网格里的一格：左侧名称、右侧数值，整格可聚焦。
-     * 常态带一层淡底色，和面板背景区分开；聚焦蓝色、编辑中琥珀色。
-     */
-    private LinearLayout gridCell(String name, int nameColor, int bg, final int id) {
-        LinearLayout ll = new LinearLayout(this);
-        ll.setOrientation(LinearLayout.HORIZONTAL);
-        ll.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        ll.setBackground(stateBg(bg, FOCUS_BG, 10.0f, 1, 3));
-        ll.setPadding(18, 10, 18, 10);
-
-        TextView n = label(name, nameColor);
-        n.setTypeface(Typeface.DEFAULT_BOLD);
-        ll.addView(n, new LinearLayout.LayoutParams(-2, -2));
-
-        TextView v = label("", Color.WHITE);
-        v.setTextSize(24.0f);
-        v.setTypeface(Typeface.DEFAULT_BOLD);
-        v.setGravity(android.view.Gravity.END);
-        ll.addView(v, new LinearLayout.LayoutParams(0, -2, 1.0f));
-
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-        lp.setMargins(12, 10, 12, 10);
-        ll.setLayoutParams(lp);
-        ll.setTag(Integer.valueOf(id));
-        ll.setFocusable(true);
-        ll.setFocusableInTouchMode(true);
-        ll.setClickable(true);
-        cellBg[id] = bg;
-        valueViews[id] = v;
-        ll.setOnFocusChangeListener(new View.OnFocusChangeListener() {
-            @Override
-            public void onFocusChange(View view, boolean hasFocus) {
-                if (hasFocus) {
-                    focusedRow = ((Integer) view.getTag()).intValue();
-                    cellBgCurrent = cellBg[focusedRow];
-                } else {
-                    cellBgCurrent = Color.TRANSPARENT;
-                    if (editing) {
-                        exitEdit();
-                    }
-                }
-            }
-        });
-        ll.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View view) {
-                if (!editing) {
-                    enterEdit(view);
-                } else {
-                    exitEdit();
-                }
-            }
-        });
-        return ll;
-    }
-
-    /** 进入"左右键调数值"编辑态 */
-    private void enterEdit(View v) {
-        if (v == null || !(v.getTag() instanceof Integer)) {
-            return;
-        }
-        int id = ((Integer) v.getTag()).intValue();
-        editing = true;
-        editView = v;
-        v.setBackground(stateBg(cellBg[id], BTN_FOCUS_BG, 12.0f, 1, 5));
-        if (valueViews[id] != null) {
-            valueViews[id].setTextColor(Color.rgb(26, 26, 26));
-        }
-        tip.setText("左右键调数值，OK 或上下键完成");
-    }
-
-    /** 退出编辑态并恢复格子外观 */
-    private void exitEdit() {
-        if (!editing) {
-            return;
-        }
-        editing = false;
-        View v = editView;
-        editView = null;
-        if (v != null && v.getTag() instanceof Integer) {
-            int id = ((Integer) v.getTag()).intValue();
-            v.setBackground(stateBg(cellBg[id], FOCUS_BG, 10.0f, 1, 3));
-            if (valueViews[id] != null) {
-                valueViews[id].setTextColor(Color.WHITE);
-            }
-        }
-        saveCfg();
-        tip.setText("上下左右移动焦点，OK 进入调节，左右键调数值");
-    }
-
     private TextView label(String text, int color) {
         TextView tv = new TextView(this);
         tv.setText(text);
@@ -801,75 +516,41 @@ public class FanCtlActivity extends Activity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         int code = event.getKeyCode();
-        if (event.getAction() != KeyEvent.ACTION_DOWN) {
-            return super.dispatchKeyEvent(event);
-        }
-
-        // OK：进入 / 退出编辑态
-        if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER
-                || code == KeyEvent.KEYCODE_NUMPAD_ENTER) {
-            if (editing) {
-                exitEdit();
-                return true;
-            }
-            View v = getCurrentFocus();
-            if (v != null && v.getTag() instanceof Integer) {
-                int id = ((Integer) v.getTag()).intValue();
-                if (id != ROW_NONE) {
-                    enterEdit(v);
-                    return true;
-                }
-            }
-            return super.dispatchKeyEvent(event);
-        }
-
-        // 上下移动焦点：顺手退出编辑态，把方向键交还系统
-        if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN) {
-            if (editing) {
-                exitEdit();
-            }
-            return super.dispatchKeyEvent(event);
-        }
-
-        if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
-            // 不在编辑态时，左右键用来在"温度列 / 转速列"之间移动焦点
-            if (!editing) {
-                return super.dispatchKeyEvent(event);
-            }
-            int step = code == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1;
+        if (event.getAction() == KeyEvent.ACTION_DOWN && (code == KeyEvent.KEYCODE_DPAD_LEFT
+                || code == KeyEvent.KEYCODE_DPAD_RIGHT)) {
+            int delta = code == KeyEvent.KEYCODE_DPAD_RIGHT ? ROW_MAN : -1;
             if (focusedRow == ROW_MAN) {
-                manPct = clamp(manPct + step * PCT_STEP, 0, 100);
+                manPct = clamp(manPct + (delta * 5), 0, 100);
                 prefs.edit().putInt("manPct", manPct).commit();
                 updLbls();
                 handler.removeCallbacks(manRun);
-                handler.postDelayed(manRun, 400L);
-            } else if (focusedRow == ROW_START) {
-                cfgS = clamp(cfgS + step, 0, 55);
+                handler.postDelayed(manRun, 600L);
+                return true;
+            }
+            if (focusedRow == ROW_START) {
+                cfgS = clamp(cfgS + delta, 30, 55);
                 cfgM = clamp(cfgM, cfgS + ROW_FULL, 70);
                 cfgH = clamp(cfgH, cfgM + ROW_FULL, 85);
                 updLbls();
-            } else if (focusedRow == ROW_MID) {
-                cfgM = clamp(cfgM + step, cfgS + ROW_FULL, 70);
+                handler.removeCallbacks(saveRun);
+                handler.postDelayed(saveRun, 1000L);
+                return true;
+            }
+            if (focusedRow == ROW_MID) {
+                cfgM = clamp(cfgM + delta, cfgS + ROW_FULL, 70);
                 cfgH = clamp(cfgH, cfgM + ROW_FULL, 85);
                 updLbls();
-            } else if (focusedRow == ROW_FULL) {
-                cfgH = clamp(cfgH + step, cfgM + ROW_FULL, 85);
-                updLbls();
-            } else if (focusedRow == ROW_PS) {
-                cfgPS = clamp(cfgPS + step * PCT_STEP, 0, cfgPM - PCT_STEP);
-                updLbls();
-            } else if (focusedRow == ROW_PM) {
-                cfgPM = clamp(cfgPM + step * PCT_STEP, cfgPS + PCT_STEP, cfgPH - PCT_STEP);
-                updLbls();
-            } else if (focusedRow == ROW_PH) {
-                cfgPH = clamp(cfgPH + step * PCT_STEP, cfgPM + PCT_STEP, 100);
-                updLbls();
-            } else {
-                return super.dispatchKeyEvent(event);
+                handler.removeCallbacks(saveRun);
+                handler.postDelayed(saveRun, 1000L);
+                return true;
             }
-            handler.removeCallbacks(saveRun);
-            handler.postDelayed(saveRun, 800L);
-            return true;
+            if (focusedRow == ROW_FULL) {
+                cfgH = clamp(cfgH + delta, cfgM + ROW_FULL, 85);
+                updLbls();
+                handler.removeCallbacks(saveRun);
+                handler.postDelayed(saveRun, 1000L);
+                return true;
+            }
         }
         return super.dispatchKeyEvent(event);
     }
@@ -878,13 +559,10 @@ public class FanCtlActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("fanctl", MODE_PRIVATE);
-        cfgS = clamp(prefs.getInt("cfgS", 30), 0, 55);
+        cfgS = clamp(prefs.getInt("cfgS", 30), 30, 55);
         cfgM = clamp(prefs.getInt("cfgM", 45), cfgS + ROW_FULL, 70);
         cfgH = clamp(prefs.getInt("cfgH", 60), cfgM + ROW_FULL, 85);
         manPct = clamp(prefs.getInt("manPct", 50), 0, 100);
-        cfgPS = clamp(prefs.getInt("cfgPS", 20), 0, 90);
-        cfgPM = clamp(prefs.getInt("cfgPM", 60), cfgPS + PCT_STEP, 95);
-        cfgPH = clamp(prefs.getInt("cfgPH", 100), cfgPM + PCT_STEP, 100);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.HORIZONTAL);
@@ -917,24 +595,15 @@ public class FanCtlActivity extends Activity {
         sub.setTextSize(22.0f);
         sub.setTextColor(Color.rgb(204, 204, 204));
         sub.setGravity(android.view.Gravity.CENTER);
-        sub.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
-        sub.setLineSpacing(6.0f, 1.0f);
         sub.setPadding(ROW_NONE, 16, ROW_NONE, ROW_NONE);
         left.addView(sub);
-
-        diag = new TextView(this);
-        diag.setTextSize(18.0f);
-        diag.setTextColor(Color.rgb(120, 140, 160));
-        diag.setGravity(android.view.Gravity.CENTER);
-        diag.setPadding(ROW_NONE, 18, ROW_NONE, ROW_NONE);
-        left.addView(diag);
 
         View spacer = new View(this);
         spacer.setLayoutParams(new LinearLayout.LayoutParams(ROW_NONE, ROW_NONE, 1.0f));
         left.addView(spacer);
 
         tip = new TextView(this);
-        tip.setText("上下左右移动焦点，OK 进入调节，左右键调数值");
+        tip.setText("上下移动焦点，左右键调数值，OK 确认");
         tip.setTextSize(18.0f);
         tip.setTextColor(Color.rgb(136, 136, 136));
         tip.setGravity(android.view.Gravity.CENTER);
@@ -962,36 +631,18 @@ public class FanCtlActivity extends Activity {
         btnRow.addView(btn("停止", PWM_PERIOD));
         right.addView(btnRow);
 
-        right.addView(gridCell("手动风量", Color.rgb(120, 200, 255), Color.rgb(30, 38, 52), ROW_MAN));
-
-        // 温度一列（低/中/高）、转速一列（低/中/高），各三竖排
-        LinearLayout grid = new LinearLayout(this);
-        grid.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams lpGrid = new LinearLayout.LayoutParams(-1, -2);
-        lpGrid.setMargins(0, 12, 0, 4);
-        grid.setLayoutParams(lpGrid);
-
-        LinearLayout tempCol = new LinearLayout(this);
-        tempCol.setOrientation(LinearLayout.VERTICAL);
-        tempCol.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1.0f));
-        tempCol.addView(gridCell("低温", Color.rgb(255, 200, 100), Color.rgb(33, 41, 56), ROW_START));
-        tempCol.addView(gridCell("中温", Color.rgb(255, 170, 90), Color.rgb(33, 41, 56), ROW_MID));
-        tempCol.addView(gridCell("高温", Color.rgb(255, 130, 100), Color.rgb(33, 41, 56), ROW_FULL));
-
-        LinearLayout fanCol = new LinearLayout(this);
-        fanCol.setOrientation(LinearLayout.VERTICAL);
-        fanCol.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1.0f));
-        fanCol.addView(gridCell("低速", Color.rgb(255, 214, 140), Color.rgb(40, 52, 70), ROW_PS));
-        fanCol.addView(gridCell("中速", Color.rgb(255, 186, 120), Color.rgb(40, 52, 70), ROW_PM));
-        fanCol.addView(gridCell("高速", Color.rgb(255, 150, 120), Color.rgb(40, 52, 70), ROW_PH));
-
-        grid.addView(tempCol);
-        grid.addView(fanCol);
-        right.addView(grid);
+        manLbl = label("", Color.rgb(120, 200, 255));
+        right.addView(row(manLbl, ROW_MAN));
+        startLbl = label("", Color.rgb(255, 200, 100));
+        right.addView(row(startLbl, ROW_START));
+        midLbl = label("", Color.rgb(255, 170, 90));
+        right.addView(row(midLbl, ROW_MID));
+        fullLbl = label("", Color.rgb(255, 130, 100));
+        right.addView(row(fullLbl, ROW_FULL));
         updLbls();
 
         Button saveBtn = new Button(this);
-        saveBtn.setText("保存温度与转速");
+        saveBtn.setText("保存温度设置");
         styleBtn(saveBtn);
         saveBtn.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -1070,7 +721,6 @@ public class FanCtlActivity extends Activity {
 
         autoBtn.requestFocus();
         loadCfg();
-        upgradeScriptIfStale();
     }
 
     @Override
