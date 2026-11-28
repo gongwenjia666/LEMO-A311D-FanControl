@@ -76,6 +76,7 @@ public class FanCtlActivity extends Activity {
     private SharedPreferences prefs;
     private TextView status;
     private TextView sub;
+    private TextView diag;
     private TextView tip;
     /** 按行 id 索引的数值控件（ROW_START..ROW_PH） */
     private final TextView[] valueViews = new TextView[ROW_PH + 1];
@@ -391,19 +392,30 @@ public class FanCtlActivity extends Activity {
             public void run() {
                 final String chk = sh("[ -f " + P_SCRIPT + " ] && grep -c 'fanctl-script-v4' " + P_SCRIPT
                         + " || echo NONE").trim();
-                if ("NONE".equals(chk) || !"0".equals(chk)) {
-                    return;   // 没有装过脚本，或已经是最新
+                if ("NONE".equals(chk)) {
+                    handler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            needInstallHint();
+                        }
+                    });
+                    return;
                 }
-                final boolean ok = doInstall();
-                if (ok) {
-                    restartScript();
+                if (!"0".equals(chk)) {
+                    return;   // 已是最新
                 }
+                final boolean installed = doInstall();
+                final boolean running = installed && restartScript();
                 handler.post(new Runnable() {
                     @Override
                     public void run() {
-                        tip.setText(ok
-                                ? "温控脚本已自动升级到新版，当前曲线立即生效"
-                                : "温控脚本升级失败：请允许 root 授权后点「安装开机自启」");
+                        if (running) {
+                            tip.setText("温控脚本已升级到 v4，曲线生效");
+                        } else if (installed) {
+                            tip.setText("脚本已写入，但循环没起来：点「重启盒子」即可");
+                        } else {
+                            tip.setText("脚本升级失败：请允许 root 后点「安装开机自启」");
+                        }
                     }
                 });
                 refresh();
@@ -522,7 +534,9 @@ public class FanCtlActivity extends Activity {
                         + "D=$(cat " + P_PWM + "/pwm1/duty_cycle 2>/dev/null);"
                         + "if [ -f " + P_MAN + " ]; then M=s; else M=a; fi;"
                         + "V=$(cat " + P_STATE + " 2>/dev/null);"
-                        + "echo \"$T|$D|$M|$V\"");
+                        + "X=$(if [ ! -f " + P_SCRIPT + " ]; then echo NONE; else grep -c 'fanctl-script-v4' "
+                        + P_SCRIPT + " 2>/dev/null; fi);"
+                        + "echo \"$T|$D|$M|$V|$X\"");
                 handler.post(new Runnable() {
                     @Override
                     public void run() {
@@ -543,11 +557,27 @@ public class FanCtlActivity extends Activity {
                 pct = Math.max(0, Math.min(100, (PWM_PERIOD - duty) / 400));
             }
             curMode = parts[2].trim();
+            String scriptX = parts.length > 4 ? parts[4].trim() : "NONE";
+            if ("NONE".equals(scriptX)) {
+                diag.setText("脚本：未安装开机自启");
+            } else if (!"0".equals(scriptX)) {
+                String beatTxt = parts.length > 3 ? parts[3].trim() : "";
+                diag.setText(beatTxt.isEmpty() ? "脚本：v4 · 未运行" : "脚本：v4 · 运行中（" + beatTxt + "）");
+            } else {
+                diag.setText("脚本：旧版（等待升级）");
+            }
             String beat = parts.length > 3 ? parts[3].trim() : "";
             if ("a".equals(curMode) && beat.isEmpty()) {
                 // 自动模式下没有心跳，说明温控循环没在跑（旧循环被杀掉后 su 会话结束时也会这样）
-                tip.setText("温控脚本未运行，正在自动拉起…");
-                watchdogRestart();
+                if (scriptState(parts) == 1) {
+                    tip.setText("温控脚本未运行，正在自动拉起…");
+                    watchdogRestart();
+                } else if (scriptState(parts) == 2) {
+                    tip.setText("开机自启脚本还是旧版，正在升级…");
+                    upgradeScriptIfStale();
+                } else {
+                    needInstallHint();
+                }
             }
             status.setText("温度 " + temp + "℃    风量约 " + pct + "%");
             sub.setText(modeText());
@@ -877,6 +907,13 @@ public class FanCtlActivity extends Activity {
         sub.setLineSpacing(6.0f, 1.0f);
         sub.setPadding(ROW_NONE, 16, ROW_NONE, ROW_NONE);
         left.addView(sub);
+
+        diag = new TextView(this);
+        diag.setTextSize(18.0f);
+        diag.setTextColor(Color.rgb(120, 140, 160));
+        diag.setGravity(android.view.Gravity.CENTER);
+        diag.setPadding(ROW_NONE, 18, ROW_NONE, ROW_NONE);
+        left.addView(diag);
 
         View spacer = new View(this);
         spacer.setLayoutParams(new LinearLayout.LayoutParams(ROW_NONE, ROW_NONE, 1.0f));
