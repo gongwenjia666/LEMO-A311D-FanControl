@@ -599,7 +599,7 @@ public class FanCtlActivity extends Activity {
                 String beatTxt = parts.length > 3 ? parts[3].trim() : "";
                 diag.setText(beatTxt.isEmpty()
                         ? "脚本：v4 · 未运行"
-                        : "脚本读数：" + beatTxt.replace(' ', '℃ ') + "%");
+                        : "脚本读数：" + beatTxt.replace(" ", "℃ ") + "%");
             } else {
                 diag.setText("脚本：旧版（等待升级）");
             }
