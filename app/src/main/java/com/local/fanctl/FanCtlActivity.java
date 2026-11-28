@@ -38,6 +38,8 @@ public class FanCtlActivity extends Activity {
     private static final String P_MAN = "/data/local/fan_manual";
     /** 配置：一行 "S M H PS PM PH"（温度阈值 + 对应转速百分比，后三项缺省为 20 60 100） */
     private static final String P_CFG = "/data/local/fan_cfg";
+    /** 后台脚本心跳：每轮写 "温度 风量"，用来判断脚本是否在跑 */
+    private static final String P_STATE = "/data/local/fan_state";
     /** 后台脚本日志 */
     private static final String P_LOG = "/data/local/fan.log";
     /** 开机脚本落地目录 */
@@ -81,6 +83,7 @@ public class FanCtlActivity extends Activity {
     private final int[] cellBg = new int[ROW_PH + 1];
     /** 是否处于"左右键调数值"的编辑态 */
     private boolean editing = false;
+    private long lastRestartAt = 0L;
     private View editView = null;
     private int cellBgCurrent = Color.TRANSPARENT;
 
@@ -264,63 +267,64 @@ public class FanCtlActivity extends Activity {
     private String[] fanScript() {
         return new String[]{
                 "#!/system/bin/sh",
-                "# fanctl-script-v3",   // 版本标记：App 启动时据此判断盒子上的脚本是否过期，过期会自动重写
+                "# fanctl-script-v4",   // 版本标记：App 启动时据此判断盒子上的脚本是否过期
                 "mount -t debugfs none /sys/kernel/debug 2>/dev/null",
                 "G=" + P_PADDR,
-                "echo \"ff6346c0 0x11111111\" > $G",
-                "echo \"ff6346c4 0x22102101\" > $G",
-                "echo \"ff6346c8 0x0\" > $G",
-                "echo \"ff6346cc 0x111111\" > $G",
-                "echo \"ff6346d0 0x11111112\" > $G",
-                "echo \"ff6346d4 0x1\" > $G",
-                "echo \"ff6346d8 0x11111111\" > $G",
-                "echo \"ff6346dc 0x33111111\" > $G",
-                "echo \"ff6346e0 0x0\" > $G",
-                "echo \"ff6346e4 0x0\" > $G",
-                "echo \"ff6346e8 0x0\" > $G",
-                "echo \"ff6346ec 0x335111\" > $G",
-                "echo \"ff6346f0 0x0\" > $G",
-                "echo \"ff6346f4 0x11030001\" > $G",
-                "echo \"ff6346f8 0x222301\" > $G",
-                "echo \"ff6346fc 0x0\" > $G",
+                "echo \"ff6346c0 0x11111111\" > $G 2>/dev/null",
+                "echo \"ff6346c4 0x22102101\" > $G 2>/dev/null",
+                "echo \"ff6346c8 0x0\" > $G 2>/dev/null",
+                "echo \"ff6346cc 0x111111\" > $G 2>/dev/null",
+                "echo \"ff6346d0 0x11111112\" > $G 2>/dev/null",
+                "echo \"ff6346d4 0x1\" > $G 2>/dev/null",
+                "echo \"ff6346d8 0x11111111\" > $G 2>/dev/null",
+                "echo \"ff6346dc 0x33111111\" > $G 2>/dev/null",
+                "echo \"ff6346e0 0x0\" > $G 2>/dev/null",
+                "echo \"ff6346e4 0x0\" > $G 2>/dev/null",
+                "echo \"ff6346e8 0x0\" > $G 2>/dev/null",
+                "echo \"ff6346ec 0x335111\" > $G 2>/dev/null",
+                "echo \"ff6346f0 0x0\" > $G 2>/dev/null",
+                "echo \"ff6346f4 0x11030001\" > $G 2>/dev/null",
+                "echo \"ff6346f8 0x222301\" > $G 2>/dev/null",
+                "echo \"ff6346fc 0x0\" > $G 2>/dev/null",
                 "C=" + P_PWM,
                 "[ -d $C/pwm1 ] || echo 1 > $C/export",
-                "P=$C/pwm1",
-                "echo " + PWM_PERIOD + " > $P/period",
-                "echo 32000 > $P/duty_cycle",
-                "echo 1 > $P/enable",
+                "PW=$C/pwm1",
+                "echo " + PWM_PERIOD + " > $PW/period",
+                "echo " + PWM_PERIOD + " > $PW/duty_cycle",
+                "echo 1 > $PW/enable",
+                "CFG=" + P_CFG,
+                "MAN=" + P_MAN,
+                "ST=" + P_STATE,
+                // 一次完整计算：读配置 -> 按温度求风量 -> 写占空比 -> 写心跳
+                "calc() {",
+                "  S=30; Md=45; H=60; PS=20; PM=60; PH=100",
+                "  [ -f $CFG ] && read S Md H PS PM PH < $CFG",
+                "  [ -z $H ] && H=60",
+                "  [ -z $PS ] && PS=20",
+                "  [ -z $PM ] && PM=60",
+                "  [ -z $PH ] && PH=100",
+                "  [ $Md -le $S ] && Md=$((S+1))",
+                "  [ $H -le $Md ] && H=$((Md+1))",
+                "  [ $PS -lt 0 ] && PS=0",
+                "  [ $PM -le $PS ] && PM=$((PS+1))",
+                "  [ $PH -le $PM ] && PH=$((PM+1))",
+                "  [ $PH -gt 100 ] && PH=100",
+                "  T=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)",
+                "  T=$((T/1000))",
+                "  P=0",
+                "  if [ $T -ge $H ]; then P=$PH",
+                "  elif [ $T -ge $Md ]; then P=$((PM + (PH-PM)*(T-Md)/(H-Md)))",
+                "  elif [ $T -ge $S ]; then P=$((PS + (PM-PS)*(T-S)/(Md-S)))",
+                "  fi",
+                "  echo $(((100-P)*" + PWM_PERIOD + "/100)) > $PW/duty_cycle",
+                "  echo \"$T $P\" > $ST",
+                "}",
+                "calc",   // 先把转速调到当前温度对应值，再开循环
                 "(",
                 "while :; do",
-                "Mn=" + P_MAN,
-                "[ -f $Mn ] && sleep 5 && continue",
-                "CF=" + P_CFG,
-                // 默认值与 App 保持一致：温度 30/45/60，转速 20/60/100
-                "S=30; Md=45; H=60; PS=20; PM=60; PH=100",
-                "[ -f $CF ] && read S Md H PS PM PH < $CF",
-                "[ -z $H ] && H=60",
-                "[ -z $PS ] && PS=20",
-                "[ -z $PM ] && PM=60",
-                "[ -z $PH ] && PH=100",
-                // 阈值必须严格递增，否则下面的除法会出错
-                "[ $Md -le $S ] && Md=$((S+1))",
-                "[ $H -le $Md ] && H=$((Md+1))",
-                // 转速百分比做一次兜底校正：0 <= PS < PM < PH <= 100
-                "[ $PS -lt 0 ] && PS=0",
-                "[ $PM -le $PS ] && PM=$((PS+1))",
-                "[ $PH -le $PM ] && PH=$((PM+1))",
-                "[ $PH -gt 100 ] && PH=100",
-                "T=$(cat /sys/class/thermal/thermal_zone0/temp)",
-                "T=$((T/1000))",
-                // 风量：S 处 PS%，M 处 PM%，H 处 PH%，区间内按温度线性过渡
-                "P=0",
-                "if [ $T -ge $H ]; then P=$PH;",
-                "elif [ $T -ge $Md ]; then P=$((PM + (PH - PM) * (T - Md) / (H - Md)));",
-                "elif [ $T -ge $S ]; then P=$((PS + (PM - PS) * (T - S) / (Md - S)));",
-                "fi",
-                // duty 低有效：风量 P% => duty (100-P)*period/100
-                "D=$(((100 - P) * " + PWM_PERIOD + " / 100))",
-                "echo $D > $P/duty_cycle",
-                "sleep 5",
+                "  if [ -f $MAN ]; then echo \"m\" > $ST; sleep 5; continue; fi",
+                "  calc",
+                "  sleep 5",
                 "done",
                 ") &",
                 "echo \"$(date) 90fan ok\" >> " + P_LOG
@@ -385,7 +389,7 @@ public class FanCtlActivity extends Activity {
         new Thread(new Runnable() {
             @Override
             public void run() {
-                final String chk = sh("[ -f " + P_SCRIPT + " ] && grep -c 'fanctl-script-v3' " + P_SCRIPT
+                final String chk = sh("[ -f " + P_SCRIPT + " ] && grep -c 'fanctl-script-v4' " + P_SCRIPT
                         + " || echo NONE").trim();
                 if ("NONE".equals(chk) || !"0".equals(chk)) {
                     return;   // 没有装过脚本，或已经是最新
@@ -407,12 +411,39 @@ public class FanCtlActivity extends Activity {
         }).start();
     }
 
-    /** 干掉旧的温控循环，再用新脚本起一个新循环（不用重启盒子） */
-    private void restartScript() {
-        sh("pkill -f 'init\\.d/[9]0fan' 2>/dev/null;"
-                + "for p in $(ps -A 2>/dev/null | grep '[9]0fan' | grep -v grep | awk '{print $2}'); do kill -9 $p 2>/dev/null; done;"
+    /** 自动模式下心跳断了：限流 60 秒拉一次，避免反复重启打架 */
+    private void watchdogRestart() {
+        long now = System.currentTimeMillis();
+        if (now - lastRestartAt < 60000L) {
+            return;
+        }
+        lastRestartAt = now;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final boolean ok = restartScript();
+                handler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        tip.setText(ok ? "温控脚本已拉起，曲线生效" : "自动拉起失败，请点「重启盒子」");
+                    }
+                });
+            }
+        }).start();
+    }
+
+    /** 干掉旧的温控循环，用新脚本起一个新循环，并用心跳文件确认真的跑起来了 */
+    private boolean restartScript() {
+        String out = sh("pkill -f 'init\\.d/[9]0fan' 2>/dev/null;"
+                + "for p in $(ps -A 2>/dev/null | grep [9]0fan | grep -v grep | awk '{print $2}'); do kill -9 $p 2>/dev/null; done;"
+                + "rm -f " + P_STATE + ";"
                 + "sleep 1;"
-                + "nohup sh " + P_SCRIPT + " >/dev/null 2>&1 &");
+                + "setsid sh " + P_SCRIPT + " >/dev/null 2>&1 &"
+                + "sleep 4;"
+                + "[ -s " + P_STATE + " ] || nohup sh " + P_SCRIPT + " >/dev/null 2>&1 &"
+                + "sleep 3;"
+                + "cat " + P_STATE + " 2>/dev/null");
+        return out != null && out.trim().length() > 0 && !out.startsWith("ERROR");
     }
 
     private void rebootBox() {
@@ -490,7 +521,8 @@ public class FanCtlActivity extends Activity {
                 final String out = sh("T=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null);"
                         + "D=$(cat " + P_PWM + "/pwm1/duty_cycle 2>/dev/null);"
                         + "if [ -f " + P_MAN + " ]; then M=s; else M=a; fi;"
-                        + "echo \"$T|$D|$M\"");
+                        + "V=$(cat " + P_STATE + " 2>/dev/null);"
+                        + "echo \"$T|$D|$M|$V\"");
                 handler.post(new Runnable() {
                     @Override
                     public void run() {
@@ -511,6 +543,12 @@ public class FanCtlActivity extends Activity {
                 pct = Math.max(0, Math.min(100, (PWM_PERIOD - duty) / 400));
             }
             curMode = parts[2].trim();
+            String beat = parts.length > 3 ? parts[3].trim() : "";
+            if ("a".equals(curMode) && beat.isEmpty()) {
+                // 自动模式下没有心跳，说明温控循环没在跑（旧循环被杀掉后 su 会话结束时也会这样）
+                tip.setText("温控脚本未运行，正在自动拉起…");
+                watchdogRestart();
+            }
             status.setText("温度 " + temp + "℃    风量约 " + pct + "%");
             sub.setText(modeText());
         } catch (Exception e) {
