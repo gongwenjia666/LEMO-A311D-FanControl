@@ -216,6 +216,7 @@ public class FanCtlActivity extends Activity {
 
     private void saveCfg() {
         // 温度阈值必须严格递增，且留出 1℃ 间隔
+        cfgS = clamp(cfgS, 0, 55);
         if (cfgM < cfgS + ROW_FULL) {
             cfgM = cfgS + ROW_FULL;
         }
@@ -459,7 +460,7 @@ public class FanCtlActivity extends Activity {
             public void run() {
                 try {
                     String[] parts = sh("cat " + P_CFG + " 2>/dev/null").trim().split("\\s+");
-                    cfgS = clamp(Integer.parseInt(parts[0]), 30, 55);
+                    cfgS = clamp(Integer.parseInt(parts[0]), 0, 55);
                     cfgM = clamp(Integer.parseInt(parts[1]), cfgS + ROW_FULL, 70);
                     cfgH = parts.length > 2
                             ? clamp(Integer.parseInt(parts[2]), cfgM + ROW_FULL, 85)
@@ -638,7 +639,7 @@ public class FanCtlActivity extends Activity {
         ll.addView(v, new LinearLayout.LayoutParams(0, -2, 1.0f));
 
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-        lp.setMargins(12, 6, 12, 6);
+        lp.setMargins(12, 10, 12, 10);
         ll.setLayoutParams(lp);
         ll.setTag(Integer.valueOf(id));
         ll.setFocusable(true);
@@ -761,7 +762,7 @@ public class FanCtlActivity extends Activity {
                 handler.removeCallbacks(manRun);
                 handler.postDelayed(manRun, 400L);
             } else if (focusedRow == ROW_START) {
-                cfgS = clamp(cfgS + step, 30, 55);
+                cfgS = clamp(cfgS + step, 0, 55);
                 cfgM = clamp(cfgM, cfgS + ROW_FULL, 70);
                 cfgH = clamp(cfgH, cfgM + ROW_FULL, 85);
                 updLbls();
@@ -795,7 +796,7 @@ public class FanCtlActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("fanctl", MODE_PRIVATE);
-        cfgS = clamp(prefs.getInt("cfgS", 30), 30, 55);
+        cfgS = clamp(prefs.getInt("cfgS", 30), 0, 55);
         cfgM = clamp(prefs.getInt("cfgM", 45), cfgS + ROW_FULL, 70);
         cfgH = clamp(prefs.getInt("cfgH", 60), cfgM + ROW_FULL, 85);
         manPct = clamp(prefs.getInt("manPct", 50), 0, 100);
@@ -878,7 +879,7 @@ public class FanCtlActivity extends Activity {
         LinearLayout grid = new LinearLayout(this);
         grid.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams lpGrid = new LinearLayout.LayoutParams(-1, -2);
-        lpGrid.setMargins(40, 10, 40, 4);
+        lpGrid.setMargins(0, 12, 0, 4);
         grid.setLayoutParams(lpGrid);
 
         LinearLayout tempCol = new LinearLayout(this);
