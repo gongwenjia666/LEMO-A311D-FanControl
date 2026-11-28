@@ -423,6 +423,20 @@ public class FanCtlActivity extends Activity {
         }).start();
     }
 
+    /** 0=没装脚本，1=装的是 v4，2=装的是旧版 */
+    private int scriptState(String[] parts) {
+        String x = parts.length > 4 ? parts[4].trim() : "NONE";
+        if ("NONE".equals(x)) {
+            return 0;
+        }
+        return "0".equals(x) ? 2 : 1;
+    }
+
+    /** 没装脚本时给出明确指引，不要空喊"正在拉起" */
+    private void needInstallHint() {
+        tip.setText("还没装开机自启脚本：点「安装开机自启」→「重启盒子」");
+    }
+
     /** 自动模式下心跳断了：限流 60 秒拉一次，避免反复重启打架 */
     private void watchdogRestart() {
         long now = System.currentTimeMillis();
