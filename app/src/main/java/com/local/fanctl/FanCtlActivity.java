@@ -315,8 +315,8 @@ public class FanCtlActivity extends Activity {
                 "  T=$((T/1000))",
                 "  P=0",
                 "  if [ $T -ge $H ]; then P=$PH",
-                "  elif [ $T -ge $Md ]; then P=$((PM + (PH-PM)*(T-Md)/(H-Md)))",
-                "  elif [ $T -ge $S ]; then P=$((PS + (PM-PS)*(T-S)/(Md-S)))",
+                "  elif [ $T -ge $Md ]; then P=$PM",
+                "  elif [ $T -ge $S ]; then P=$PS",
                 "  fi",
                 "  echo $(((100-P)*" + PWM_PERIOD + "/100)) > $PW/duty_cycle",
                 "  echo \"$T $P\" > $ST",
@@ -424,7 +424,7 @@ public class FanCtlActivity extends Activity {
         }).start();
     }
 
-    /** 按当前设置和温度算"本该是多少转速"，跟脚本用同一套整数算法，便于对照 */
+    /** 按当前设置和温度算"本该是多少转速"，跟脚本用同一套算法（阶梯，不插值） */
     private int expectedPct(int t) {
         int s0 = cfgS;
         int md = Math.max(cfgM, s0 + 1);
@@ -432,14 +432,15 @@ public class FanCtlActivity extends Activity {
         int ps = Math.min(Math.max(cfgPS, 0), 100);
         int pm = Math.min(Math.max(cfgPM, ps + 1), 100);
         int ph = Math.min(Math.max(cfgPH, pm + 1), 100);
+        // 阶梯：区间内保持该档转速，不插值
         if (t >= h) {
             return ph;
         }
         if (t >= md) {
-            return pm + (ph - pm) * (t - md) / (h - md);
+            return pm;
         }
         if (t >= s0) {
-            return ps + (pm - ps) * (t - s0) / (md - s0);
+            return ps;
         }
         return 0;
     }
