@@ -65,6 +65,8 @@ public class FanCtlActivity extends Activity {
     private static final int ROW_PH = 7;
     /** 转速百分比调整步长 */
     private static final int PCT_STEP = 5;
+    /** 温度调整步长（℃） */
+    private static final int TEMP_STEP = 5;
 
     private static final int FOCUS_BG = Color.rgb(47, 111, 181);
     /** 按钮常态底色：深板岩灰，白字可读 */
@@ -76,7 +78,6 @@ public class FanCtlActivity extends Activity {
     private SharedPreferences prefs;
     private TextView status;
     private TextView sub;
-    private TextView diag;
     private TextView tip;
     /** 按行 id 索引的数值控件（ROW_START..ROW_PH） */
     private final TextView[] valueViews = new TextView[ROW_PH + 1];
@@ -100,7 +101,6 @@ public class FanCtlActivity extends Activity {
     private int manPct = 50;
     private int focusedRow = ROW_NONE;
     private String curMode = "a";
-    private String beatText = "";
 
     private final Runnable saveRun = new Runnable() {
         @Override
@@ -424,27 +424,6 @@ public class FanCtlActivity extends Activity {
         }).start();
     }
 
-    /** 按当前设置和温度算"本该是多少转速"，跟脚本用同一套算法（阶梯，不插值） */
-    private int expectedPct(int t) {
-        int s0 = cfgS;
-        int md = Math.max(cfgM, s0 + 1);
-        int h = Math.max(cfgH, md + 1);
-        int ps = Math.min(Math.max(cfgPS, 0), 100);
-        int pm = Math.min(Math.max(cfgPM, ps + 1), 100);
-        int ph = Math.min(Math.max(cfgPH, pm + 1), 100);
-        // 阶梯：区间内保持该档转速，不插值
-        if (t >= h) {
-            return ph;
-        }
-        if (t >= md) {
-            return pm;
-        }
-        if (t >= s0) {
-            return ps;
-        }
-        return 0;
-    }
-
     /** 0=没装脚本，1=装的是 v4，2=装的是旧版 */
     private int scriptState(String[] parts) {
         String x = parts.length > 4 ? parts[4].trim() : "NONE";
@@ -593,19 +572,7 @@ public class FanCtlActivity extends Activity {
                 pct = Math.max(0, Math.min(100, (PWM_PERIOD - duty) / 400));
             }
             curMode = parts[2].trim();
-            String scriptX = parts.length > 4 ? parts[4].trim() : "NONE";
-            if ("NONE".equals(scriptX)) {
-                diag.setText("脚本：未安装开机自启");
-            } else if (!"0".equals(scriptX)) {
-                String beatTxt = parts.length > 3 ? parts[3].trim() : "";
-                diag.setText(beatTxt.isEmpty()
-                        ? "脚本：v4 · 未运行"
-                        : "脚本读数：" + beatTxt.replace(" ", "℃ ") + "%");
-            } else {
-                diag.setText("脚本：旧版（等待升级）");
-            }
             String beat = parts.length > 3 ? parts[3].trim() : "";
-            beatText = beat;
             if ("a".equals(curMode) && beat.isEmpty()) {
                 // 自动模式下没有心跳，说明温控循环没在跑（旧循环被杀掉后 su 会话结束时也会这样）
                 if (scriptState(parts) == 1) {
@@ -618,9 +585,8 @@ public class FanCtlActivity extends Activity {
                     needInstallHint();
                 }
             }
-            int want = expectedPct(temp);
-            status.setText("温度 " + temp + "℃    实际 " + pct + "%    期望 " + want + "%");
-            status.setTextColor(Math.abs(want - pct) > 2 ? Color.rgb(255, 140, 120) : Color.rgb(80, 220, 120));
+            status.setTextColor(Color.rgb(80, 220, 120));
+            status.setText("温度 " + temp + "℃    转速 " + pct + "%");
             sub.setText(modeText());
         } catch (Exception e) {
             status.setText("暂时读不到状态");
@@ -871,16 +837,16 @@ public class FanCtlActivity extends Activity {
                 handler.removeCallbacks(manRun);
                 handler.postDelayed(manRun, 400L);
             } else if (focusedRow == ROW_START) {
-                cfgS = clamp(cfgS + step, 0, 55);
+                cfgS = clamp(cfgS + step * TEMP_STEP, 0, 55);
                 cfgM = clamp(cfgM, cfgS + ROW_FULL, 70);
                 cfgH = clamp(cfgH, cfgM + ROW_FULL, 85);
                 updLbls();
             } else if (focusedRow == ROW_MID) {
-                cfgM = clamp(cfgM + step, cfgS + ROW_FULL, 70);
+                cfgM = clamp(cfgM + step * TEMP_STEP, cfgS + ROW_FULL, 70);
                 cfgH = clamp(cfgH, cfgM + ROW_FULL, 85);
                 updLbls();
             } else if (focusedRow == ROW_FULL) {
-                cfgH = clamp(cfgH + step, cfgM + ROW_FULL, 85);
+                cfgH = clamp(cfgH + step * TEMP_STEP, cfgM + ROW_FULL, 85);
                 updLbls();
             } else if (focusedRow == ROW_PS) {
                 cfgPS = clamp(cfgPS + step * PCT_STEP, 0, cfgPM - PCT_STEP);
@@ -948,13 +914,6 @@ public class FanCtlActivity extends Activity {
         sub.setLineSpacing(6.0f, 1.0f);
         sub.setPadding(ROW_NONE, 16, ROW_NONE, ROW_NONE);
         left.addView(sub);
-
-        diag = new TextView(this);
-        diag.setTextSize(18.0f);
-        diag.setTextColor(Color.rgb(120, 140, 160));
-        diag.setGravity(android.view.Gravity.CENTER);
-        diag.setPadding(ROW_NONE, 18, ROW_NONE, ROW_NONE);
-        left.addView(diag);
 
         View spacer = new View(this);
         spacer.setLayoutParams(new LinearLayout.LayoutParams(ROW_NONE, ROW_NONE, 1.0f));
